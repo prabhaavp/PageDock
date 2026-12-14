@@ -41,17 +41,25 @@ class PrinterControls(unittest.TestCase):
             result = self.client.post('/api/printer/jobs/31/cancel', headers=self.headers)
         self.assertFalse(result.json['confirmed'])
 
-    def test_continue_does_not_enable_queue_while_paper_alert_active(self):
+    def test_continue_resumes_queue_even_while_paper_alert_active(self):
         with patch.object(app.requests, 'get', return_value=response(PAPER_OUT)), patch.object(app, 'cups_action') as run:
             result = self.client.post('/api/print/continue', headers=self.headers)
-        self.assertFalse(result.json['continued'])
-        run.assert_not_called()
+        self.assertTrue(result.json['continued'])
+        self.assertIn('press OK on the printer', result.json['message'])
+        run.assert_called_once_with('resume')
 
     def test_continue_enables_queue_when_alert_clears(self):
         with patch.object(app.requests, 'get', return_value=response(b'<ProductStatus/>')), patch.object(app, 'cups_action', return_value={'ok': True}) as run:
             result = self.client.post('/api/print/continue', headers=self.headers)
         self.assertTrue(result.json['continued'])
         self.assertEqual(run.call_args.args[0], 'resume')
+
+    def test_continue_resumes_queue_when_printer_status_unavailable(self):
+        with patch.object(app.requests, 'get', side_effect=app.requests.ConnectionError()), patch.object(app, 'cups_action') as run:
+            result = self.client.post('/api/print/continue', headers=self.headers)
+        self.assertTrue(result.json['continued'])
+        self.assertIn('could not be checked', result.json['message'])
+        run.assert_called_once_with('resume')
 
     def test_api_requires_session_and_disallows_caching(self):
         other = app.app.test_client()

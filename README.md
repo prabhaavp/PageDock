@@ -16,6 +16,10 @@ Scan and edit pages, undo changes, export PDFs or images, and preview print jobs
 
 Documents, settings, undo history, and CUPS data persist in one Docker volume at `/data`. Files are retained for 30 days by default (configurable from 1–365 days). Keep `CUPS_QUEUE` unchanged across updates. Undo history is configurable with `UNDO_DEPTH` (1–10, default 3).
 
+## Email scans
+
+To send selected scans through Gmail, enable 2-Step Verification on the Google account and create a Google app password. Set `GMAIL_ADDRESS` and `GMAIL_APP_PASSWORD` in your `.env` file (or the corresponding Portainer stack environment), then recreate the container. App passwords may not be available for every account. Keep these credentials private. Select pages and a format, choose **Email selected**, and enter the recipient and message. Attachments are limited to 18 MiB before encoding. Emailed scans are also saved in Documents under the configured retention policy.
+
 ## Docker Deployment
 
 GitHub Actions tests, builds, and publishes multi-architecture images to `ghcr.io/prabhaavp/pagedock` on pushes to `main`, version tags, and a weekly rebuild.

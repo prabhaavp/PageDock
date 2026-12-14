@@ -16,6 +16,8 @@ services:
       UNDO_DEPTH: ${UNDO_DEPTH:-3}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
       SECURE_COOKIE: ${SECURE_COOKIE:-0}
+      GMAIL_ADDRESS: ${GMAIL_ADDRESS:-}
+      GMAIL_APP_PASSWORD: ${GMAIL_APP_PASSWORD:-}
     volumes:
       - data:/data
     mem_limit: ${MEMORY_LIMIT:-1g}

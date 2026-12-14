@@ -1,4 +1,6 @@
-import fcntl, io, json, os, re, secrets, shutil, socket, subprocess, threading, time, uuid
+import fcntl, io, json, os, re, secrets, shutil, smtplib, socket, subprocess, threading, time, uuid
+from email.message import EmailMessage
+from email.headerregistry import Address
 import xml.etree.ElementTree as ET
 from functools import wraps
 from datetime import timedelta
@@ -369,7 +371,11 @@ def edit_page(ident):
 @auth
 @serialized
 def export():
-    data=request.get_json() or {}; ids=data.get('pages',[]); fmt=data.get('format','pdf')
+    dest, filename, fmt = create_export(request.get_json() or {})
+    return send_file(dest,mimetype={'pdf':'application/pdf','jpeg':'image/jpeg','tiff':'image/tiff'}[fmt],as_attachment=True,download_name=filename)
+
+def create_export(data):
+    ids=data.get('pages',[]); fmt=data.get('format','pdf')
     if not isinstance(ids,list) or not ids or len(ids)>50 or fmt not in ('pdf','jpeg','tiff'): abort(400)
     if fmt=='jpeg' and len(ids)!=1: abort(400,'JPEG supports one page; use PDF or TIFF for multiple pages.')
     paths=[]; resolutions=[]; pixels=0
@@ -407,8 +413,33 @@ def export():
     except Exception:
         dest.unlink(missing_ok=True)
         raise
-    return send_file(dest,mimetype={'pdf':'application/pdf','jpeg':'image/jpeg','tiff':'image/tiff'}[fmt],as_attachment=True,download_name=filename)
+    return dest, filename, fmt
 
+@app.post('/api/email')
+@auth
+@serialized
+def email_scan():
+    sender=os.getenv('GMAIL_ADDRESS', '').strip(); password=os.getenv('GMAIL_APP_PASSWORD', '').replace(' ', '')
+    if not sender or not password: abort(503, 'Email is not configured. Set GMAIL_ADDRESS and GMAIL_APP_PASSWORD in Docker Compose.')
+    data=request.get_json() or {}; recipient=data.get('to', ''); subject=data.get('subject', 'Scanned document'); body=data.get('body', '')
+    if not all(isinstance(v, str) for v in (recipient, subject, body)) or len(recipient)>254 or len(subject)>200 or len(body)>10000 or not subject.strip() or any(c in subject for c in '\r\n'):
+        abort(400, 'Invalid email details.')
+    try:
+        for address in (sender, recipient):
+            parsed=Address(addr_spec=address)
+            if not parsed.username or not parsed.domain or any(c.isspace() for c in address): raise ValueError()
+    except (ValueError, IndexError): abort(400, 'Enter a valid email address.')
+    dest, filename, fmt=create_export(data)
+    if dest.stat().st_size > 18 * 1024 * 1024: abort(400, 'The attachment is too large to email. Export fewer pages or use a lower resolution.')
+    message=EmailMessage(); message['From']=sender; message['To']=recipient; message['Subject']=subject
+    message.set_content(body); message.add_attachment(dest.read_bytes(), maintype={'pdf':'application','jpeg':'image','tiff':'image'}[fmt], subtype={'pdf':'pdf','jpeg':'jpeg','tiff':'tiff'}[fmt], filename=filename)
+    try:
+        with smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=20) as smtp:
+            smtp.login(sender, password); smtp.send_message(message)
+    except (smtplib.SMTPException, OSError):
+        app.logger.warning('Gmail delivery failed', exc_info=True)
+        abort(502, 'Email could not be sent. Check the Gmail address, app password, and network connection.')
+    return jsonify(ok=True)
 
 @app.get('/api/documents')
 @auth
@@ -661,12 +692,13 @@ def cancel_printer_job(ident):
 @app.post('/api/print/continue')
 @auth
 def continue_printing():
+    cups_action('resume')
     try:
         response=requests.get(BASE+'/DevMgmt/ProductStatusDyn.xml',timeout=5);response.raise_for_status()
         root=ET.fromstring(response.content)
         alerts=[x.text for x in root.iter() if x.tag.split('}')[-1]=='ProductStatusAlertID']
-    except (requests.RequestException, ET.ParseError): abort(502,'Could not check the printer. Confirm it is online and try again.')
+    except (requests.RequestException, ET.ParseError):
+        return jsonify(continued=True,message='The print queue was resumed, but the printer status could not be checked.')
     if 'trayEmptyOrOpen' in alerts:
-        return jsonify(continued=False,message='The printer still reports that the tray is empty or open. Load paper, close the tray, and check again. If its display asks for confirmation, press OK on the printer.')
-    cups_action('resume')
-    return jsonify(continued=True,message='The tray alert is clear and the print queue has resumed.')
+        return jsonify(continued=True,message='The print queue was resumed, but the printer still reports a paper alert. If paper is loaded, press OK on the printer to continue.')
+    return jsonify(continued=True,message='The print queue was resumed. The printer reports no tray alert.')
